@@ -77,6 +77,10 @@
       "monthly-departures": {
         "endpoint": "/internal/scheduler/monthly-departures",
         "cron": "0 17 25 * *"
+      },
+      "adhoc-check": {
+        "endpoint": "/internal/scheduler/adhoc-check",
+        "cron": "15 * * * *"
       }
     }
   },

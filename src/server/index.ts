@@ -7,6 +7,7 @@ import type { MenuItemRequest, UiResponse } from '@devvit/web/shared'
 const PAYLOAD_URL = 'https://www.galaxymovies.app/api/reddit-payload'
 const LAST_POST_KEY = 'galaxymovies:last-broadcast-key'
 const LAST_DEPARTURES_KEY = 'galaxymovies:last-departures-key'
+const LAST_ADHOC_KEY = 'galaxymovies:last-adhoc-key'
 
 type BroadcastKind = 'weekly' | 'leaving'
 
@@ -64,7 +65,41 @@ async function runBroadcast(manual = false, kind: BroadcastKind = 'weekly'): Pro
   return { status: 'posted' }
 }
 
+// Ad-hoc posts stashed by galaxymovies.app/api/cron/social-post (engagement
+// prompts + manual one-offs). The app exposes them at ?kind=adhoc; we poll
+// hourly and post anything whose key we haven't seen.
+async function runAdhocCheck(): Promise<BroadcastResult> {
+  const resp = await fetch(`${PAYLOAD_URL}?kind=adhoc`).catch(() => null)
+  if (resp?.status === 404) return { status: 'skipped', detail: 'nothing new' }
+  if (!resp?.ok) return { status: 'failed', detail: `adhoc fetch ${resp?.status ?? 'network'}` }
+
+  const payload = (await resp.json().catch(() => null)) as BroadcastPayload | null
+  if (!payload?.title || !payload.text || !payload.key) {
+    return { status: 'failed', detail: 'malformed adhoc payload' }
+  }
+  if ((await redis.get(LAST_ADHOC_KEY).catch(() => null)) === payload.key) {
+    return { status: 'skipped', detail: 'already posted' }
+  }
+
+  const subredditName = context.subredditName ?? 'galaxymovies'
+  try {
+    await reddit.submitPost({ subredditName, title: payload.title, text: payload.text })
+  } catch (err) {
+    return { status: 'failed', detail: err instanceof Error ? err.message : 'submit failed' }
+  }
+
+  await redis.set(LAST_ADHOC_KEY, payload.key).catch(() => {})
+  return { status: 'posted' }
+}
+
 const app = new Hono()
+
+app.post('/internal/scheduler/adhoc-check', async (c) => {
+  await c.req.json<TaskRequest>().catch(() => null)
+  const result = await runAdhocCheck()
+  console.log('adhoc-check:', JSON.stringify(result))
+  return c.json<TaskResponse>({ status: 'ok' }, 200)
+})
 
 app.post('/internal/scheduler/weekly-broadcast', async (c) => {
   await c.req.json<TaskRequest>().catch(() => null)
