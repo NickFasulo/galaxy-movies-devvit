@@ -80,7 +80,7 @@
       },
       "adhoc-check": {
         "endpoint": "/internal/scheduler/adhoc-check",
-        "cron": "15 * * * *"
+        "cron": "45 * * * *"
       }
     }
   },
