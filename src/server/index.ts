@@ -92,7 +92,80 @@ async function runAdhocCheck(): Promise<BroadcastResult> {
   return { status: 'posted' }
 }
 
+// Keep in sync with SEARCH_QUERIES in galaxy-movies
+// src/features/social/bskyScout.ts — the worker owns the drafting pipeline,
+// these queries are just what the scan searches for.
+const SEARCH_QUERIES = [
+  '"leaving netflix"',
+  '"leaving hulu"',
+  '"leaving max"',
+  '"leaving prime video"',
+  '"leaving disney"',
+  '"what to watch"',
+  '"what should i watch"',
+  '"new on netflix"',
+  '"where to watch"',
+  '"where can i watch"'
+]
+
+const SCOUT_INGEST_URL = 'https://www.galaxymovies.app/api/reddit-scout-ingest'
+
+// Twice-weekly scout scan — the worker's half of this pipeline used to search
+// via the legacy oauth API, but Reddit closed self-serve app creation so
+// those creds can't exist. Devvit searches site-wide with first-party
+// access: we collect candidates here and POST them to the worker's ingest
+// endpoint, which classifies, drafts replies, and emails them for manual
+// posting. The shared secret authorizes the ingest.
+async function runScoutScan(): Promise<BroadcastResult> {
+  const secret = await settings.get<string>('scout_secret').catch(() => undefined)
+  if (!secret) return { status: 'failed', detail: 'scout_secret not set — run: devvit settings set scout_secret' }
+
+  const byName = new Map<string, Record<string, unknown>>()
+  let failed = 0
+  for (const query of SEARCH_QUERIES) {
+    try {
+      const found = await reddit.searchPosts({ query, sort: 'new', timeframe: 'week', limit: 25 }).all()
+      for (const p of found) {
+        if (byName.has(p.id)) continue
+        byName.set(p.id, {
+          name: p.id,
+          author: p.authorName,
+          subreddit: p.subredditName,
+          title: p.title,
+          selftext: p.body || '',
+          score: p.score,
+          numComments: p.numberOfComments,
+          over18: p.nsfw,
+          locked: p.locked,
+          stickied: p.stickied,
+          createdUtc: Math.floor(p.createdAt.getTime() / 1000),
+          permalink: p.permalink.startsWith('http') ? p.permalink : `https://www.reddit.com${p.permalink}`
+        })
+      }
+    } catch {
+      failed++
+    }
+  }
+  if (failed === SEARCH_QUERIES.length) return { status: 'failed', detail: 'all searches failed' }
+
+  const resp = await fetch(SCOUT_INGEST_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
+    body: JSON.stringify({ posts: [...byName.values()] })
+  }).catch(() => null)
+  if (!resp?.ok) return { status: 'failed', detail: `ingest ${resp?.status ?? 'network'}` }
+  const result = (await resp.json().catch(() => null)) as Record<string, unknown> | null
+  return { status: 'posted', detail: `${byName.size} candidates ingested: ${JSON.stringify(result)}` }
+}
+
 const app = new Hono()
+
+app.post('/internal/scheduler/scout-scan', async (c) => {
+  await c.req.json<TaskRequest>().catch(() => null)
+  const result = await runScoutScan()
+  console.log('scout-scan:', JSON.stringify(result))
+  return c.json<TaskResponse>({ status: 'ok' }, 200)
+})
 
 app.post('/internal/scheduler/adhoc-check', async (c) => {
   await c.req.json<TaskRequest>().catch(() => null)
