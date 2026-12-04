@@ -20,11 +20,20 @@
     "http": {
       "enable": true,
       "domains": [
-        "www.galaxymovies.app"
+        "www.galaxymovies.app",
+        "galaxy-movies.winter-rice-c91a.workers.dev"
       ]
     }
   },
   "settings": {
+    "global": {
+      "scout_secret": {
+        "type": "string",
+        "label": "Scout ingest secret",
+        "helpText": "Shared bearer secret for the galaxymovies.app scout-ingest endpoint. Set once via `devvit settings set scout_secret`.",
+        "isSecret": true
+      }
+    },
     "subreddit": {
       "providers": {
         "type": "multiSelect",
@@ -156,11 +165,6 @@
           }
         ],
         "defaultValue": "1"
-      },
-      "scout_secret": {
-        "type": "string",
-        "label": "Scout ingest secret",
-        "helpText": "Shared bearer secret for the galaxymovies.app scout-ingest endpoint."
       }
     }
   },
@@ -199,6 +203,13 @@
         "forUserType": "moderator",
         "location": "subreddit",
         "endpoint": "/internal/menu/post-departures"
+      },
+      {
+        "label": "Run streaming reply scout",
+        "description": "Manually search Reddit and send reply-draft candidates to Galaxy Movies",
+        "forUserType": "moderator",
+        "location": "subreddit",
+        "endpoint": "/internal/menu/scout-scan"
       }
     ]
   },

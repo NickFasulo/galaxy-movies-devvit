@@ -108,7 +108,9 @@ const SEARCH_QUERIES = [
   '"where can i watch"'
 ]
 
-const SCOUT_INGEST_URL = 'https://www.galaxymovies.app/api/reddit-scout-ingest'
+// Server-to-server POSTs use workers.dev because Bot Fight Mode can 403 them
+// on the custom domain before they reach the worker.
+const SCOUT_INGEST_URL = 'https://galaxy-movies.winter-rice-c91a.workers.dev/api/reddit-scout-ingest'
 
 // Twice-weekly scout scan — the worker's half of this pipeline used to search
 // via the legacy oauth API, but Reddit closed self-serve app creation so
@@ -165,6 +167,15 @@ app.post('/internal/scheduler/scout-scan', async (c) => {
   const result = await runScoutScan()
   console.log('scout-scan:', JSON.stringify(result))
   return c.json<TaskResponse>({ status: 'ok' }, 200)
+})
+
+app.post('/internal/menu/scout-scan', async (c) => {
+  await c.req.json<MenuItemRequest>().catch(() => null)
+  const result = await runScoutScan()
+  return c.json<UiResponse>(
+    { showToast: `Scout scan ${result.status}${result.detail ? `: ${result.detail}` : ''}` },
+    200
+  )
 })
 
 app.post('/internal/scheduler/adhoc-check', async (c) => {
