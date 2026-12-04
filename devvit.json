@@ -11,6 +11,13 @@
           "install",
           "global"
         ]
+      },
+      "scout-scan": {
+        "endpoint": "/external/scout-scan",
+        "scopes": [
+          "install",
+          "global"
+        ]
       }
     }
   },

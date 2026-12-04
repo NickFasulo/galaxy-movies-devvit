@@ -101,8 +101,11 @@ const SEARCH_QUERIES = [
   '"leaving max"',
   '"leaving prime video"',
   '"leaving disney"',
-  '"what to watch"',
   '"what should i watch"',
+  '"what to watch tonight"',
+  '"what to watch today"',
+  '"something to watch"',
+  '"movie recommendations"',
   '"new on netflix"',
   '"where to watch"',
   '"where can i watch"'
@@ -167,6 +170,19 @@ app.post('/internal/scheduler/scout-scan', async (c) => {
   const result = await runScoutScan()
   console.log('scout-scan:', JSON.stringify(result))
   return c.json<TaskResponse>({ status: 'ok' }, 200)
+})
+
+// External manual trigger for the same scan. The scheduler silently failing
+// is otherwise indistinguishable from a quiet no-candidate run, so this stays
+// behind the same bearer secret as the worker ingest it feeds.
+app.post('/external/scout-scan', async (c) => {
+  const secret = await settings.get<string>('scout_secret').catch(() => undefined)
+  if (!secret || c.req.header('authorization') !== `Bearer ${secret}`) {
+    return c.json({ error: 'unauthorized' }, 401)
+  }
+  const result = await runScoutScan()
+  console.log('scout-scan external:', JSON.stringify(result))
+  return c.json(result, result.status === 'failed' ? 500 : 200)
 })
 
 app.post('/internal/menu/scout-scan', async (c) => {
