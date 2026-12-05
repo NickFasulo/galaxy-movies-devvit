@@ -115,6 +115,22 @@ const SEARCH_QUERIES = [
 // on the custom domain before they reach the worker.
 const SCOUT_INGEST_URL = 'https://galaxy-movies.winter-rice-c91a.workers.dev/api/reddit-scout-ingest'
 
+const RULE_GATE = /self[- ]?promo|self[- ]?promotion|promotional|advertis|affiliate|referral|no(?: outside)? links?|links? (?:are|is) not allowed/i
+
+async function ruleGatedSubreddits(subreddits: string[]): Promise<Set<string>> {
+  const gated = new Set<string>()
+  for (const subreddit of subreddits) {
+    try {
+      const rules = await reddit.getRules(subreddit)
+      if (RULE_GATE.test(rules.map((r) => `${r.shortName || ''} ${r.description || ''}`).join('\n'))) gated.add(subreddit)
+    } catch {
+      // Rules are sometimes unavailable to the app. Leave the candidate in
+      // rather than silently dropping an otherwise useful conversation.
+    }
+  }
+  return gated
+}
+
 // Twice-weekly scout scan — the worker's half of this pipeline used to search
 // via the legacy oauth API, but Reddit closed self-serve app creation so
 // those creds can't exist. Devvit searches site-wide with first-party
@@ -153,14 +169,20 @@ async function runScoutScan(): Promise<BroadcastResult> {
   }
   if (failed === SEARCH_QUERIES.length) return { status: 'failed', detail: 'all searches failed' }
 
+  const ranked = [...byName.values()]
+    .sort((a, b) => Number(b.score || 0) + 3 * Number(b.numComments || 0) - (Number(a.score || 0) + 3 * Number(a.numComments || 0)))
+    .slice(0, 30)
+  const gated = await ruleGatedSubreddits([...new Set(ranked.map((p) => String(p.subreddit || '')).filter(Boolean))].slice(0, 20))
+  const posts = ranked.filter((p) => !gated.has(String(p.subreddit || '')))
+
   const resp = await fetch(SCOUT_INGEST_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
-    body: JSON.stringify({ posts: [...byName.values()] })
+    body: JSON.stringify({ posts })
   }).catch(() => null)
   if (!resp?.ok) return { status: 'failed', detail: `ingest ${resp?.status ?? 'network'}` }
   const result = (await resp.json().catch(() => null)) as Record<string, unknown> | null
-  return { status: 'posted', detail: `${byName.size} candidates ingested: ${JSON.stringify(result)}` }
+  return { status: 'posted', detail: `${posts.length} candidates ingested (${gated.size} gated subs excluded): ${JSON.stringify(result)}` }
 }
 
 const app = new Hono()
