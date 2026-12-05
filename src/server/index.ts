@@ -111,9 +111,10 @@ const SEARCH_QUERIES = [
   '"where can i watch"'
 ]
 
-// Server-to-server POSTs use workers.dev because Bot Fight Mode can 403 them
-// on the custom domain before they reach the worker.
-const SCOUT_INGEST_URL = 'https://galaxy-movies.winter-rice-c91a.workers.dev/api/reddit-scout-ingest'
+// Keep this on the approved fetch domain: Devvit refuses undeclared outbound
+// domains before the request leaves Reddit. Bot Fight Mode is uneven for API
+// POSTs, but this host is the only one Reddit has already approved here.
+const SCOUT_INGEST_URL = 'https://www.galaxymovies.app/api/reddit-scout-ingest'
 
 const RULE_GATE = /self[- ]?promo|self[- ]?promotion|promotional|advertis|affiliate|referral|no(?: outside)? links?|links? (?:are|is) not allowed/i
 const COMMENT_INTENT = /what\s+(?:should|do|can|shall)\s+(?:i|we)\s+watch|what\s+to\s+watch|something\s+to\s+watch|where\s+(?:to|can\s+i)\s+watch|leav(?:e|es|ing)\s+(?:netflix|hulu|max|prime|disney)|recommend/i
@@ -223,12 +224,19 @@ async function runScoutScan(): Promise<BroadcastResult> {
   })
   const candidates = [...posts, ...comments]
 
+  let fetchError = ''
   const resp = await fetch(SCOUT_INGEST_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
     body: JSON.stringify({ posts: candidates })
-  }).catch(() => null)
-  if (!resp?.ok) return { status: 'failed', detail: `ingest ${resp?.status ?? 'network'}` }
+  }).catch((err) => {
+    fetchError = err instanceof Error ? err.message : String(err)
+    return null
+  })
+  if (!resp?.ok) {
+    const networkDetail = fetchError ? `network: ${fetchError}` : 'network'
+    return { status: 'failed', detail: `ingest ${resp?.status ?? networkDetail}` }
+  }
   const result = (await resp.json().catch(() => null)) as Record<string, unknown> | null
   return { status: 'posted', detail: `${posts.length} posts + ${comments.length} comments ingested (${gated.size} gated subs excluded): ${JSON.stringify(result)}` }
 }
