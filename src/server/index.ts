@@ -116,10 +116,19 @@ const SEARCH_QUERIES = [
 const SCOUT_INGEST_URL = 'https://galaxy-movies.winter-rice-c91a.workers.dev/api/reddit-scout-ingest'
 
 const RULE_GATE = /self[- ]?promo|self[- ]?promotion|promotional|advertis|affiliate|referral|no(?: outside)? links?|links? (?:are|is) not allowed/i
+const COMMENT_INTENT = /what\s+(?:should|do|can|shall)\s+(?:i|we)\s+watch|what\s+to\s+watch|something\s+to\s+watch|where\s+(?:to|can\s+i)\s+watch|leav(?:e|es|ing)\s+(?:netflix|hulu|max|prime|disney)|recommend/i
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = []
+  for (let i = 0; i < items.length; i += limit) {
+    out.push(...await Promise.all(items.slice(i, i + limit).map(fn)))
+  }
+  return out
+}
 
 async function ruleGatedSubreddits(subreddits: string[]): Promise<Set<string>> {
   const gated = new Set<string>()
-  for (const subreddit of subreddits) {
+  await mapLimit(subreddits, 5, async (subreddit) => {
     try {
       const rules = await reddit.getRules(subreddit)
       if (RULE_GATE.test(rules.map((r) => `${r.shortName || ''} ${r.description || ''}`).join('\n'))) gated.add(subreddit)
@@ -127,7 +136,7 @@ async function ruleGatedSubreddits(subreddits: string[]): Promise<Set<string>> {
       // Rules are sometimes unavailable to the app. Leave the candidate in
       // rather than silently dropping an otherwise useful conversation.
     }
-  }
+  })
   return gated
 }
 
@@ -142,29 +151,31 @@ async function runScoutScan(): Promise<BroadcastResult> {
   if (!secret) return { status: 'failed', detail: 'scout_secret not set — run: devvit settings set scout_secret' }
 
   const byName = new Map<string, Record<string, unknown>>()
-  let failed = 0
-  for (const query of SEARCH_QUERIES) {
+  const searchResults = await mapLimit(SEARCH_QUERIES, 4, async (query) => {
     try {
-      const found = await reddit.searchPosts({ query, sort: 'new', timeframe: 'week', limit: 25 }).all()
-      for (const p of found) {
-        if (byName.has(p.id)) continue
-        byName.set(p.id, {
-          name: p.id,
-          author: p.authorName,
-          subreddit: p.subredditName,
-          title: p.title,
-          selftext: p.body || '',
-          score: p.score,
-          numComments: p.numberOfComments,
-          over18: p.nsfw,
-          locked: p.locked,
-          stickied: p.stickied,
-          createdUtc: Math.floor(p.createdAt.getTime() / 1000),
-          permalink: p.permalink.startsWith('http') ? p.permalink : `https://www.reddit.com${p.permalink}`
-        })
-      }
+      return await reddit.searchPosts({ query, sort: 'new', timeframe: 'week', limit: 25 }).all()
     } catch {
-      failed++
+      return null
+    }
+  })
+  const failed = searchResults.filter((r) => r === null).length
+  for (const found of searchResults) {
+    for (const p of found || []) {
+      if (byName.has(p.id)) continue
+      byName.set(p.id, {
+        name: p.id,
+        author: p.authorName,
+        subreddit: p.subredditName,
+        title: p.title,
+        selftext: p.body || '',
+        score: p.score,
+        numComments: p.numberOfComments,
+        over18: p.nsfw,
+        locked: p.locked,
+        stickied: p.stickied,
+        createdUtc: Math.floor(p.createdAt.getTime() / 1000),
+        permalink: p.permalink.startsWith('http') ? p.permalink : `https://www.reddit.com${p.permalink}`
+      })
     }
   }
   if (failed === SEARCH_QUERIES.length) return { status: 'failed', detail: 'all searches failed' }
@@ -175,14 +186,51 @@ async function runScoutScan(): Promise<BroadcastResult> {
   const gated = await ruleGatedSubreddits([...new Set(ranked.map((p) => String(p.subreddit || '')).filter(Boolean))].slice(0, 20))
   const posts = ranked.filter((p) => !gated.has(String(p.subreddit || '')))
 
+  // Devvit has no sitewide comment search, but it can read comments on known
+  // threads. Scan the newest comments under the strongest matching threads;
+  // recommendation threads are exactly where high-intent follow-up asks sit.
+  const comments: Record<string, unknown>[] = []
+  const threads = posts.filter((p) => Number(p.numComments || 0) > 0).slice(0, 5)
+  await mapLimit(threads, 5, async (thread) => {
+    try {
+      const found = await reddit.getComments({
+        postId: String(thread.name) as Parameters<typeof reddit.getComments>[0]['postId'],
+        sort: 'new',
+        limit: 25,
+        pageSize: 25
+      }).all()
+      for (const c of found) {
+        if (!COMMENT_INTENT.test(c.body || '')) continue
+        comments.push({
+          kind: 'comment',
+          name: c.id,
+          author: c.authorName,
+          subreddit: c.subredditName,
+          title: thread.title,
+          selftext: c.body || '',
+          score: c.score,
+          numComments: thread.numComments,
+          over18: thread.over18,
+          locked: Boolean(thread.locked) || c.locked,
+          stickied: c.stickied,
+          createdUtc: Math.floor(c.createdAt.getTime() / 1000),
+          permalink: c.permalink.startsWith('http') ? c.permalink : `https://www.reddit.com${c.permalink}`
+        })
+      }
+    } catch {
+      // A locked/deleted thread shouldn't fail the whole scan.
+    }
+  })
+  const candidates = [...posts, ...comments]
+
   const resp = await fetch(SCOUT_INGEST_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
-    body: JSON.stringify({ posts })
+    body: JSON.stringify({ posts: candidates })
   }).catch(() => null)
   if (!resp?.ok) return { status: 'failed', detail: `ingest ${resp?.status ?? 'network'}` }
   const result = (await resp.json().catch(() => null)) as Record<string, unknown> | null
-  return { status: 'posted', detail: `${posts.length} candidates ingested (${gated.size} gated subs excluded): ${JSON.stringify(result)}` }
+  return { status: 'posted', detail: `${posts.length} posts + ${comments.length} comments ingested (${gated.size} gated subs excluded): ${JSON.stringify(result)}` }
 }
 
 const app = new Hono()
